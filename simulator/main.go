@@ -35,6 +35,18 @@ type VehiclesResponse struct {
 	Vehicles []Vehicle `json:"vehicles"`
 }
 
+type AlertRule struct {
+	AlertID    string `json:"alert_id"`
+	GeofenceID string `json:"geofence_id"`
+	VehicleID  string `json:"vehicle_id"`
+	EventType  string `json:"event_type"`
+	Status     string `json:"status"`
+}
+
+type AlertsResponse struct {
+	Alerts []AlertRule `json:"alerts"`
+}
+
 type SimulationStatusResponse struct {
 	Enabled bool `json:"enabled"`
 }
@@ -52,9 +64,9 @@ type Point struct {
 }
 
 type VehicleTrack struct {
-	Path      []Point
-	Index     int
-	RouteKey  string
+	Path     []Point
+	Index    int
+	RouteKey string
 }
 
 type osrmResponse struct {
@@ -73,7 +85,6 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-// haversineMeters returns distance in meters between two lat/lng points.
 func haversineMeters(a, b Point) float64 {
 	const R = 6371000.0
 	dLat := (b.Lat - a.Lat) * math.Pi / 180.0
@@ -86,7 +97,6 @@ func haversineMeters(a, b Point) float64 {
 	return 2 * R * math.Asin(math.Sqrt(h))
 }
 
-// resamplePath interpolates a polyline so consecutive points are ~stepMeters apart.
 func resamplePath(raw []Point, stepMeters float64) []Point {
 	if len(raw) < 2 {
 		return raw
@@ -135,9 +145,35 @@ func geofenceBounds(gf Geofence) (center Point, spanLat, spanLng float64) {
 		math.Max(maxLng-minLng, 0.005)
 }
 
-// buildWaypoints creates a patrol loop passing into and out of geofences.
-func buildWaypoints(vehicleIndex int, geofences []Geofence) []Point {
-	if len(geofences) == 0 {
+// targetGeofencesForVehicle returns geofences that have active alert rules matching the vehicle.
+// If no alert rules match, it falls back to all geofences.
+func targetGeofencesForVehicle(vehicleID string, geofences []Geofence, alerts []AlertRule) []Geofence {
+	monitored := make(map[string]bool)
+	for _, a := range alerts {
+		if a.Status != "" && a.Status != "active" {
+			continue
+		}
+		if a.VehicleID == "" || a.VehicleID == vehicleID {
+			monitored[a.GeofenceID] = true
+		}
+	}
+	if len(monitored) == 0 {
+		return geofences
+	}
+	var filtered []Geofence
+	for _, g := range geofences {
+		if monitored[g.ID] {
+			filtered = append(filtered, g)
+		}
+	}
+	if len(filtered) == 0 {
+		return geofences
+	}
+	return filtered
+}
+
+func buildWaypoints(vehicleIndex int, targetGeofences []Geofence) []Point {
+	if len(targetGeofences) == 0 {
 		base := Point{20.5937 + float64(vehicleIndex)*0.015, 78.9629 + float64(vehicleIndex)*0.015}
 		return []Point{
 			{base.Lat - 0.01, base.Lng - 0.01},
@@ -148,26 +184,24 @@ func buildWaypoints(vehicleIndex int, geofences []Geofence) []Point {
 		}
 	}
 
-	gf := geofences[vehicleIndex%len(geofences)]
+	gf := targetGeofences[vehicleIndex%len(targetGeofences)]
 	center, spanLat, spanLng := geofenceBounds(gf)
 
-	// Vary approach direction per vehicle so they don't all follow the exact same street
 	angle := float64(vehicleIndex) * (math.Pi / 3.0)
 	dx := math.Cos(angle)
 	dy := math.Sin(angle)
 
 	outsideA := Point{
-		Lat: center.Lat + dy*spanLat*1.1,
-		Lng: center.Lng + dx*spanLng*1.1,
+		Lat: center.Lat + dy*spanLat*1.15,
+		Lng: center.Lng + dx*spanLng*1.15,
 	}
 	outsideB := Point{
-		Lat: center.Lat - dy*spanLat*1.1,
-		Lng: center.Lng - dx*spanLng*1.1,
+		Lat: center.Lat - dy*spanLat*1.15,
+		Lng: center.Lng - dx*spanLng*1.15,
 	}
 
-	// If multiple geofences exist, visit a second geofence as well
-	if len(geofences) > 1 {
-		gf2 := geofences[(vehicleIndex+1)%len(geofences)]
+	if len(targetGeofences) > 1 {
+		gf2 := targetGeofences[(vehicleIndex+1)%len(targetGeofences)]
 		center2, _, _ := geofenceBounds(gf2)
 		return []Point{outsideA, center, outsideB, center2, outsideA}
 	}
@@ -175,7 +209,6 @@ func buildWaypoints(vehicleIndex int, geofences []Geofence) []Point {
 	return []Point{outsideA, center, outsideB, outsideA}
 }
 
-// fetchOSRMRoute snaps waypoints onto real drivable streets using OSRM.
 func fetchOSRMRoute(client *http.Client, waypoints []Point) ([]Point, error) {
 	if len(waypoints) < 2 {
 		return waypoints, nil
@@ -214,8 +247,8 @@ func fetchOSRMRoute(client *http.Client, waypoints []Point) ([]Point, error) {
 	return raw, nil
 }
 
-func buildVehiclePath(client *http.Client, vehicleIndex int, geofences []Geofence, stepMeters float64) []Point {
-	waypoints := buildWaypoints(vehicleIndex, geofences)
+func buildVehiclePath(client *http.Client, vehicleIndex int, targets []Geofence, stepMeters float64) []Point {
+	waypoints := buildWaypoints(vehicleIndex, targets)
 	roadPts, err := fetchOSRMRoute(client, waypoints)
 	if err != nil {
 		log.Printf("OSRM fallback to direct waypoints for vehicle #%d: %v", vehicleIndex+1, err)
@@ -252,12 +285,15 @@ func postLocation(client *http.Client, apiURL string, payload LocationPayload) e
 	return nil
 }
 
-func geofenceSignature(geofences []Geofence) string {
-	ids := make([]string, len(geofences))
-	for i, g := range geofences {
-		ids[i] = g.ID
+func stateSignature(geofences []Geofence, alerts []AlertRule) string {
+	parts := make([]string, 0, len(geofences)+len(alerts))
+	for _, g := range geofences {
+		parts = append(parts, fmt.Sprintf("%s:%d", g.ID, len(g.Coordinates)))
 	}
-	return strings.Join(ids, ",")
+	for _, a := range alerts {
+		parts = append(parts, fmt.Sprintf("%s:%s:%s", a.AlertID, a.GeofenceID, a.VehicleID))
+	}
+	return strings.Join(parts, ",")
 }
 
 func main() {
@@ -273,7 +309,7 @@ func main() {
 
 	apiClient := &http.Client{Timeout: 5 * time.Second}
 	osrmClient := &http.Client{Timeout: 10 * time.Second}
-	log.Printf("Road-following fleet simulator starting (API_URL=%s, interval=%dms, step=%.0fm)", apiURL, intervalMs, stepMeters)
+	log.Printf("Alert-targeted road simulator starting (API_URL=%s, interval=%dms, step=%.0fm)", apiURL, intervalMs, stepMeters)
 
 	var (
 		mu       sync.RWMutex
@@ -292,15 +328,20 @@ func main() {
 			log.Printf("Waiting for backend /geofences: %v", err)
 			return
 		}
+		var aResp AlertsResponse
+		if err := fetchJSON(apiClient, apiURL+"/alerts", &aResp); err != nil {
+			log.Printf("Warning fetching /alerts: %v", err)
+		}
 
-		sig := geofenceSignature(gResp.Geofences)
+		sig := stateSignature(gResp.Geofences, aResp.Alerts)
 		mu.Lock()
 		vehicles = vResp.Vehicles
 		for i, v := range vehicles {
 			tr, exists := tracks[v.ID]
 			if !exists || tr.RouteKey != sig {
 				mu.Unlock()
-				path := buildVehiclePath(osrmClient, i, gResp.Geofences, stepMeters)
+				targets := targetGeofencesForVehicle(v.ID, gResp.Geofences, aResp.Alerts)
+				path := buildVehiclePath(osrmClient, i, targets, stepMeters)
 				mu.Lock()
 				startIdx := 0
 				if len(path) > 0 {
@@ -311,13 +352,12 @@ func main() {
 					Index:    startIdx,
 					RouteKey: sig,
 				}
-				log.Printf("Built road route for %s (%d points)", v.VehicleNumber, len(path))
+				log.Printf("Built road route for %s across %d alerted zone(s) (%d points)", v.VehicleNumber, len(targets), len(path))
 			}
 		}
 		mu.Unlock()
 	}
 
-	// Initial sync with retry
 	for {
 		syncState()
 		mu.RLock()
@@ -329,7 +369,6 @@ func main() {
 		time.Sleep(3 * time.Second)
 	}
 
-	// Refresh vehicles & geofences every 15 seconds to pick up newly added ones
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()

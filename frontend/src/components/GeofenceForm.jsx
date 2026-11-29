@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, MapPin, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { createGeofence } from '../api';
+import { createGeofence, updateGeofence } from '../api';
 
 const CATEGORIES = [
   { value: 'delivery_zone', label: 'Delivery Zone' },
@@ -10,10 +10,11 @@ const CATEGORIES = [
   { value: 'customer_area', label: 'Customer Area' },
 ];
 
-export default function GeofenceForm({ points, onClose, onSaved }) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [category, setCategory] = useState('delivery_zone');
+export default function GeofenceForm({ points, initialGeofence = null, onClose, onSaved }) {
+  const isEditing = Boolean(initialGeofence);
+  const [name, setName] = useState(initialGeofence?.name || '');
+  const [description, setDescription] = useState(initialGeofence?.description || '');
+  const [category, setCategory] = useState(initialGeofence?.category || 'delivery_zone');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -23,24 +24,41 @@ export default function GeofenceForm({ points, onClose, onSaved }) {
       setError('Geofence name is required.');
       return;
     }
-    if (points.length < 3) {
+
+    const hasNewPoints = points && points.length > 0;
+    if (!isEditing && (!points || points.length < 3)) {
+      setError('At least 3 points are required to form a polygon.');
+      return;
+    }
+    if (isEditing && hasNewPoints && points.length < 3) {
       setError('At least 3 points are required to form a polygon.');
       return;
     }
 
-    // Auto-close polygon: first coordinate must equal last coordinate
-    const closedCoords = [...points, points[0]];
-
     setSaving(true);
     setError('');
     try {
-      const res = await createGeofence({
-        name: name.trim(),
-        description: description.trim(),
-        coordinates: closedCoords,
-        category,
-      });
-      toast.success(`Geofence "${res.name}" created (${res.id})`);
+      if (isEditing) {
+        const payload = {
+          name: name.trim(),
+          description: description.trim(),
+          category,
+        };
+        if (hasNewPoints) {
+          payload.coordinates = [...points, points[0]];
+        }
+        const res = await updateGeofence(initialGeofence.id, payload);
+        toast.success(`Geofence "${res.name}" updated`);
+      } else {
+        const closedCoords = [...points, points[0]];
+        const res = await createGeofence({
+          name: name.trim(),
+          description: description.trim(),
+          coordinates: closedCoords,
+          category,
+        });
+        toast.success(`Geofence "${res.name}" created (${res.id})`);
+      }
       onSaved();
     } catch (err) {
       setError(err.message || 'Failed to save geofence');
@@ -51,12 +69,14 @@ export default function GeofenceForm({ points, onClose, onSaved }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-md rounded-xl bg-white shadow-xl border border-gray-200 overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 bg-gray-50">
           <div className="flex items-center gap-2">
             <MapPin className="w-5 h-5 text-indigo-600" />
-            <h3 className="text-base font-semibold text-gray-900">Save Geofence</h3>
+            <h3 className="text-base font-semibold text-gray-900">
+              {isEditing ? `Edit Geofence (${initialGeofence.id})` : 'Save Geofence'}
+            </h3>
           </div>
           <button
             type="button"
@@ -119,8 +139,14 @@ export default function GeofenceForm({ points, onClose, onSaved }) {
           </div>
 
           <div className="rounded-lg bg-indigo-50 border border-indigo-100 px-3 py-2 text-xs text-indigo-800">
-            Polygon has <strong>{points.length}</strong> vertices (will be auto-closed to{' '}
-            <strong>{points.length + 1}</strong> coordinates).
+            {points && points.length > 0 ? (
+              <>
+                Polygon has <strong>{points.length}</strong> vertices (will be auto-closed to{' '}
+                <strong>{points.length + 1}</strong> coordinates).
+              </>
+            ) : (
+              <>Keeping existing polygon boundary ({initialGeofence?.coordinates?.length || 0} coordinates).</>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-2">
@@ -138,7 +164,7 @@ export default function GeofenceForm({ points, onClose, onSaved }) {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition-colors"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-              {saving ? 'Saving...' : 'Save Geofence'}
+              {saving ? 'Saving...' : isEditing ? 'Update Geofence' : 'Save Geofence'}
             </button>
           </div>
         </form>

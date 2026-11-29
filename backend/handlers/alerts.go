@@ -11,6 +11,8 @@ import (
 
 	"geofence-api/db"
 	"geofence-api/models"
+
+	"github.com/gorilla/mux"
 )
 
 // parseGeofenceID extracts the integer ID from either "geo_123" or "123" format.
@@ -178,5 +180,34 @@ func GetAlerts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"alerts":  alerts,
 		"time_ns": strconv.FormatInt(elapsed, 10),
+	})
+}
+
+// DeleteAlert handles DELETE /alerts/{alert_id}
+func DeleteAlert(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	rawID := mux.Vars(r)["alert_id"]
+	aid, err := strconv.Atoi(strings.TrimPrefix(rawID, "alert_"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid alert_id format")
+		return
+	}
+
+	res, err := db.GetDB().Exec(`DELETE FROM alert_rules WHERE id = $1`, aid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete alert rule: %v", err))
+		return
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		writeError(w, http.StatusNotFound, "Alert rule not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"alert_id": fmt.Sprintf("alert_%d", aid),
+		"deleted":  true,
+		"time_ns":  strconv.FormatInt(time.Since(start).Nanoseconds(), 10),
 	})
 }

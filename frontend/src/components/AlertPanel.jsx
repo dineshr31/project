@@ -12,7 +12,7 @@ import {
   MapPin,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { configureAlert } from '../api';
+import { configureAlert, deleteAlert } from '../api';
 
 const CATEGORY_DOT = {
   delivery_zone: 'bg-blue-500',
@@ -104,6 +104,16 @@ export default function AlertPanel({
     }
   };
 
+  const handleDeleteRule = async (rule) => {
+    try {
+      await deleteAlert(rule.alert_id);
+      toast.success(`Deleted rule ${rule.alert_id}`);
+      await onRefreshAlerts();
+    } catch (err) {
+      toast.error(err.message || 'Failed to delete alert rule');
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -157,7 +167,17 @@ export default function AlertPanel({
                 <div className="max-h-48 overflow-y-auto rounded-lg border border-gray-200 divide-y divide-gray-100 bg-gray-50/40">
                   {geofences.map((g) => {
                     const checked = selectedGeofenceIds.includes(g.id);
-                    return (
+                    const handleDeleteRule = async (rule) => {
+    try {
+      await deleteAlert(rule.alert_id);
+      toast.success(`Deleted rule ${rule.alert_id}`);
+      await onRefreshAlerts();
+    } catch (err) {
+      toast.error(err.message || 'Failed to delete alert rule');
+    }
+  };
+
+  return (
                       <button
                         key={g.id}
                         type="button"
@@ -308,7 +328,17 @@ export default function AlertPanel({
               liveAlerts.map((alert, index) => {
                 const isRestricted = alert.geofence?.category === 'restricted_zone';
                 const isEntry = alert.event_type === 'entry';
-                return (
+                const handleDeleteRule = async (rule) => {
+    try {
+      await deleteAlert(rule.alert_id);
+      toast.success(`Deleted rule ${rule.alert_id}`);
+      await onRefreshAlerts();
+    } catch (err) {
+      toast.error(err.message || 'Failed to delete alert rule');
+    }
+  };
+
+  return (
                   <div
                     key={`${alert.event_id}-${index}`}
                     className={`rounded-xl p-3.5 border transition-all ${
@@ -391,6 +421,7 @@ export default function AlertPanel({
                   <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-600">Event Type</th>
                   <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-600">Status</th>
                   <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-600">Created At</th>
+                  <th className="px-3 py-2.5 text-right text-xs font-semibold text-gray-600">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 bg-white">
@@ -424,6 +455,17 @@ export default function AlertPanel({
                     </td>
                     <td className="px-3 py-2.5 text-xs text-gray-500">
                       {a.created_at ? new Date(a.created_at).toLocaleString() : '-'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRule(a)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-rose-600 hover:bg-rose-50"
+                        title="Delete alert rule"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
                     </td>
                   </tr>
                 ))}

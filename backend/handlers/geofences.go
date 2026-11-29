@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/mux"
+
 	"geofence-api/db"
 	"geofence-api/geo"
 	"geofence-api/models"
@@ -122,5 +124,133 @@ func GetGeofences(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"geofences": geofences,
 		"time_ns":   strconv.FormatInt(elapsed, 10),
+	})
+}
+
+// UpdateGeofence handles PUT /geofences/{geofence_id}
+func UpdateGeofence(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	rawID := mux.Vars(r)["geofence_id"]
+	gid, err := parseGeofenceID(rawID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid geofence_id format")
+		return
+	}
+
+	var g models.Geofence
+	if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+
+	if strings.TrimSpace(g.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if err := geo.ValidateCategory(g.Category); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var resTag int64
+	if len(g.Coordinates) > 0 {
+		if err := geo.ValidatePolygon(g.Coordinates); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		wkt := geo.ToWKT(g.Coordinates)
+		coordsJSON, err := json.Marshal(g.Coordinates)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to marshal coordinates")
+			return
+		}
+		res, err := db.GetDB().Exec(
+			`UPDATE geofences
+			 SET name = $1, description = $2, category = $3, boundary = ST_GeomFromText($4, 4326), coordinates_json = $5
+			 WHERE id = $6`,
+			g.Name, g.Description, g.Category, wkt, coordsJSON, gid,
+		)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update geofence: %v", err))
+			return
+		}
+		resTag, _ = res.RowsAffected()
+	} else {
+		res, err := db.GetDB().Exec(
+			`UPDATE geofences SET name = $1, description = $2, category = $3 WHERE id = $4`,
+			g.Name, g.Description, g.Category, gid,
+		)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update geofence: %v", err))
+			return
+		}
+		resTag, _ = res.RowsAffected()
+	}
+
+	if resTag == 0 {
+		writeError(w, http.StatusNotFound, "Geofence not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":      fmt.Sprintf("geo_%d", gid),
+		"name":    g.Name,
+		"status":  "active",
+		"time_ns": strconv.FormatInt(time.Since(start).Nanoseconds(), 10),
+	})
+}
+
+// DeleteGeofence handles DELETE /geofences/{geofence_id}
+func DeleteGeofence(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	rawID := mux.Vars(r)["geofence_id"]
+	gid, err := parseGeofenceID(rawID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid geofence_id format")
+		return
+	}
+
+	tx, err := db.GetDB().BeginTx(r.Context(), nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to start transaction: %v", err))
+		return
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM alert_rules WHERE geofence_id = $1`, gid); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete related alert rules: %v", err))
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM vehicle_geofence_state WHERE geofence_id = $1`, gid); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete related state: %v", err))
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM violations WHERE geofence_id = $1`, gid); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete related violations: %v", err))
+		return
+	}
+
+	res, err := tx.Exec(`DELETE FROM geofences WHERE id = $1`, gid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete geofence: %v", err))
+		return
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		writeError(w, http.StatusNotFound, "Geofence not found")
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to commit delete: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":      fmt.Sprintf("geo_%d", gid),
+		"deleted": true,
+		"time_ns": strconv.FormatInt(time.Since(start).Nanoseconds(), 10),
 	})
 }

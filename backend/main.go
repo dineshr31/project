@@ -88,6 +88,8 @@ func main() {
 	// Geofence routes
 	r.HandleFunc("/geofences", handlers.CreateGeofence).Methods("POST")
 	r.HandleFunc("/geofences", handlers.GetGeofences).Methods("GET")
+	r.HandleFunc("/geofences/{geofence_id}", handlers.UpdateGeofence).Methods("PUT")
+	r.HandleFunc("/geofences/{geofence_id}", handlers.DeleteGeofence).Methods("DELETE")
 
 	// Vehicle routes
 	r.HandleFunc("/vehicles", handlers.CreateVehicle).Methods("POST")
@@ -100,6 +102,7 @@ func main() {
 	// Alert routes
 	r.HandleFunc("/alerts/configure", handlers.ConfigureAlert).Methods("POST")
 	r.HandleFunc("/alerts", handlers.GetAlerts).Methods("GET")
+	r.HandleFunc("/alerts/{alert_id}", handlers.DeleteAlert).Methods("DELETE")
 
 	// Violation routes
 	r.HandleFunc("/violations/history", handlers.GetViolationHistory).Methods("GET")

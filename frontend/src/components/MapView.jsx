@@ -36,7 +36,7 @@ import {
   Clock,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { updateVehicleLocation, configureAlert } from '../api';
+import { updateVehicleLocation, configureAlert, deleteGeofence } from '../api';
 import GeofenceForm from './GeofenceForm';
 
 const CATEGORY_COLORS = {
@@ -196,6 +196,8 @@ export default function MapView({
   const [boundsTarget, setBoundsTarget] = useState(null);
   const [mapStyle, setMapStyle] = useState('street');
   const [inspectedGeofence, setInspectedGeofence] = useState(null);
+  const [editingGeofence, setEditingGeofence] = useState(null);
+  const [deletingGeofence, setDeletingGeofence] = useState(false);
   const [creatingQuickAlert, setCreatingQuickAlert] = useState(false);
   const hasAutoFittedRef = useRef(false);
 
@@ -299,6 +301,33 @@ export default function MapView({
     } finally {
       setCreatingQuickAlert(false);
     }
+  };
+
+  const handleDeleteGeofence = async (gf) => {
+    if (!window.confirm(`Delete geofence "${gf.name}" and its alert rules?`)) {
+      return;
+    }
+    setDeletingGeofence(true);
+    try {
+      await deleteGeofence(gf.id);
+      toast.success(`Geofence "${gf.name}" deleted`);
+      setInspectedGeofence(null);
+      await onRefreshGeofences();
+      if (onRefreshAlerts) await onRefreshAlerts();
+    } catch (err) {
+      toast.error(err.message || 'Failed to delete geofence');
+    } finally {
+      setDeletingGeofence(false);
+    }
+  };
+
+  const handleStartRedraw = (gf) => {
+    setEditingGeofence(gf);
+    setInspectedGeofence(null);
+    setDrawnPoints([]);
+    setDrawMode(true);
+    onSelectVehicle('');
+    toast(`Click on the map to redraw "${gf.name}", then click Save`, { icon: '✏️' });
   };
 
   const filteredGeofences = geofences.filter((g) => categoryFilters[g.category]);
@@ -874,6 +903,38 @@ export default function MapView({
             )}
             Add Alert Rule (All Vehicles)
           </button>
+
+          <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-gray-100">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingGeofence(inspectedGeofence);
+                setDrawnPoints([]);
+                setShowSaveModal(true);
+              }}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200"
+            >
+              <Pencil className="w-3 h-3" />
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartRedraw(inspectedGeofence)}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+            >
+              <Navigation className="w-3 h-3" />
+              Redraw
+            </button>
+            <button
+              type="button"
+              disabled={deletingGeofence}
+              onClick={() => handleDeleteGeofence(inspectedGeofence)}
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            >
+              <Trash2 className="w-3 h-3" />
+              Delete
+            </button>
+          </div>
         </div>
       )}
 
@@ -997,14 +1058,20 @@ export default function MapView({
         </div>
       )}
 
-      {/* Save Geofence Modal */}
+      {/* Save / Edit Geofence Modal */}
       {showSaveModal && (
         <GeofenceForm
           points={drawnPoints}
-          onClose={() => setShowSaveModal(false)}
+          initialGeofence={editingGeofence}
+          onClose={() => {
+            setShowSaveModal(false);
+            setEditingGeofence(null);
+          }}
           onSaved={() => {
             const savedPoints = [...drawnPoints];
             setShowSaveModal(false);
+            setEditingGeofence(null);
+            setInspectedGeofence(null);
             setDrawnPoints([]);
             setDrawMode(false);
             onRefreshGeofences();

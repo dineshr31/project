@@ -36,6 +36,19 @@ export function createGeofence(data) {
   });
 }
 
+export function updateGeofence(geofenceId, data) {
+  return request(`/geofences/${encodeURIComponent(geofenceId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteGeofence(geofenceId) {
+  return request(`/geofences/${encodeURIComponent(geofenceId)}`, {
+    method: 'DELETE',
+  });
+}
+
 export function getGeofences(category = '') {
   const params = new URLSearchParams();
   if (category) params.set('category', category);
@@ -69,6 +82,12 @@ export function configureAlert(data) {
   return request('/alerts/configure', {
     method: 'POST',
     body: JSON.stringify(data),
+  });
+}
+
+export function deleteAlert(alertId) {
+  return request(`/alerts/${encodeURIComponent(alertId)}`, {
+    method: 'DELETE',
   });
 }
 
