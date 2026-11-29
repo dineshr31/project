@@ -14,6 +14,7 @@ import MapView from './components/MapView';
 import VehiclePanel from './components/VehiclePanel';
 import AlertPanel from './components/AlertPanel';
 import ViolationHistory from './components/ViolationHistory';
+import LandingPage from './components/LandingPage';
 
 const TABS = [
   { id: 'map', label: 'Map', icon: Map },
@@ -34,6 +35,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [simulationEnabled, setSimulationEnabled] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showLanding, setShowLanding] = useState(true);
 
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
@@ -229,13 +231,32 @@ export default function App() {
     setActiveTab('map');
   };
 
+  if (showLanding) {
+    return (
+      <>
+        <Toaster position="top-right" />
+        <LandingPage
+          onEnterMonitor={() => setShowLanding(false)}
+          wsConnected={wsConnected}
+          geofenceCount={geofences.length}
+          vehicleCount={vehicles.length}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-gray-900">
       <Toaster position="top-right" />
 
       {/* Top Navigation */}
       <header className="h-16 bg-slate-900 text-white border-b border-slate-800 px-4 sm:px-6 flex items-center justify-between shrink-0 z-30 shadow-sm">
-        <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setShowLanding(true)}
+          className="flex items-center gap-3 text-left hover:opacity-90 transition-opacity cursor-pointer"
+          title="Back to Overview"
+        >
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center shadow-md">
             <ShieldAlert className="w-5 h-5" />
           </div>
@@ -247,7 +268,7 @@ export default function App() {
               PostGIS Spatial Monitoring • {geofences.length} Zones • {vehicles.length} Vehicles
             </p>
           </div>
-        </div>
+        </button>
 
         <nav className="flex items-center gap-1 sm:gap-1.5 bg-slate-800/80 p-1 rounded-xl border border-slate-700/60">
           {TABS.map((tab) => {
