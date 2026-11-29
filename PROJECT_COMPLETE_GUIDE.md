@@ -398,6 +398,10 @@ FILE-BY-FILE CODE WALKTHROUGH
    - `geofences.go`: `CreateGeofence` validates input with `geo`, converts to WKT,
      inserts into `geofences` with `ST_GeomFromText($4, 4326)` and JSONB, returns
      `geo_<id>` + `time_ns`. `GetGeofences` supports optional `?category=`.
+     `UpdateGeofence` (`PUT /geofences/{geofence_id}`) updates metadata and
+     optional new polygon coordinates; `DeleteGeofence` (`DELETE /geofences/{geofence_id}`)
+     cleanly removes dependent `alert_rules`, `vehicle_geofence_state`,
+     `violations`, and the geofence inside a transaction.
    - `vehicles.go`: `CreateVehicle` validates required fields and inserts into
      `vehicles` (returning `veh_<id>`). `GetVehicles` lists all vehicles ordered
      by `created_at DESC`.
@@ -414,12 +418,17 @@ FILE-BY-FILE CODE WALKTHROUGH
    - `alerts.go`: `ConfigureAlert` validates `geofence_id`, optional `vehicle_id`,
      and `event_type` (`entry|exit|both`), inserts into `alert_rules` (`alert_<id>`).
      `GetAlerts` joins `geofences` and left-joins `vehicles` with optional filters.
+     `DeleteAlert` (`DELETE /alerts/{alert_id}`) deletes a configured rule.
    - `violations.go`: `GetViolationHistory` dynamically builds `WHERE` clauses for
      `vehicle_id`, `geofence_id`, `start_date`, `end_date`, `event_type`, and
      `category`, counts `total_count`, and applies `LIMIT` (default 50, max 500) +
      `OFFSET`.
-   - `simulation.go`: Uses `atomic.Bool` (`simulationEnabled`) for lock-free
-     `GET /simulation` and `POST /simulation`.
+   - `simulation.go`: Uses `atomic.Bool` (`simulationEnabled` & `simResetRequested`)
+     for lock-free `GET /simulation` and `POST /simulation`, and runs
+     `StartEmbeddedSimulator(port)` when `EMBED_SIMULATOR=true` (used in
+     single-container cloud deployments like Render). When switched ON, it
+     resets vehicle tracks to `Index = 0` just outside alerted fences
+     (`0.68 * span`) with an adaptive step so vehicles enter within ~4-5 seconds.
 
 8. backend/cmd/seed/main.go
    - Standalone CLI built into `/app/seed`. Posts 3 sample geofences (Indiranagar
@@ -431,15 +440,15 @@ FILE-BY-FILE CODE WALKTHROUGH
 1. simulator/main.go
    - Polls `GET /simulation` every `INTERVAL_MS` (default 2000ms). When `enabled`
      is false, it skips posting locations so manual map clicking is never
-     overwritten.
-   - Refreshes `/vehicles` and `/geofences` every 15 seconds.
-   - `buildWaypoints(vehicleIndex, geofences)` computes outside->inside->outside
-     patrol loops across the saved geofences.
-   - `fetchOSRMRoute()` queries `https://router.project-osrm.org/route/v1/driving/...`
-     to snap waypoints onto real street geometry (falling back to direct waypoints
-     if OSRM is unreachable).
-   - `resamplePath(raw, stepMeters)` interpolates points using `haversineMeters()`
-     so each tick advances ~35 meters smoothly.
+     overwritten; when toggled ON, it resets tracks to `Index = 0` (`outsideA`).
+   - Refreshes `/vehicles`, `/geofences`, and `/alerts` every 15 seconds.
+   - `targetGeofencesForVehicle()` filters to geofences with active alert rules
+     matching each vehicle (falling back to all geofences if no rules exist).
+   - `buildWaypoints()` visits EVERY target geofence (`outsideA -> center ->
+     outsideB` for each, starting at `0.68 * span` so entry fires within 5s).
+   - `fetchOSRMRoute()` snaps waypoints onto real streets via OSRM, and
+     `resamplePath()` interpolates using `haversineMeters()` with an adaptive
+     first-leg step.
 
 --- D. FRONTEND (/frontend) ---
 
@@ -470,11 +479,14 @@ FILE-BY-FILE CODE WALKTHROUGH
    - Custom `L.divIcon` markers (`createVehicleDivIcon`) rotated by `computeBearingDeg`,
      pulsing red when inside a `restricted_zone`.
    - Interactive Geofence Click Inspector card (shows vehicles inside, alert rule
-     count, and 1-click "Add Alert Rule" button) and Selected Vehicle Telemetry HUD.
+     count, 1-click "Add Alert Rule", plus **Edit**, **Redraw**, and **Delete**
+     buttons) and Selected Vehicle Telemetry HUD.
+   - Top-center Area & Zone Search bar (searches saved geofences locally and
+     places/addresses via OpenStreetMap Nominatim API).
 
 4. frontend/src/components/GeofenceForm.jsx
-   - Modal overlay that auto-closes `points` (`[...points, points[0]]`) and calls
-     `createGeofence`.
+   - Modal overlay supporting both Create (`POST /geofences`, auto-closing
+     `points`) and Edit/Redraw (`PUT /geofences/{id}`).
 
 5. frontend/src/components/VehiclePanel.jsx
    - Fleet KPI cards, search & vehicle-type filter, registration form, vehicles
@@ -483,7 +495,8 @@ FILE-BY-FILE CODE WALKTHROUGH
 6. frontend/src/components/AlertPanel.jsx
    - Multi-geofence checklist (`Select All` / `Clear`), optional vehicle selector,
      `entry|exit|both` selector (calls `configureAlert` in parallel for all
-     selected zones), Live Alerts Feed, and Active Alert Rules table.
+     selected zones), Live Alerts Feed, and Active Alert Rules table with
+     per-rule **Delete** button.
 
 7. frontend/src/components/ViolationHistory.jsx
    - Pure-SVG Entry/Exit split bar and 8-bucket timeline bar chart, quick time
@@ -526,11 +539,23 @@ CONFIGURATION & SETUP GUIDE
    ```
 
 4. Environment Variables:
-   - Backend: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `PORT`
-     (default 8080), `LOCATION_RATE_LIMIT` (default 30), `LOCATION_RATE_BURST` (default 60).
+   - Backend: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`,
+     `DB_SSLMODE` (default `disable`; set `require` for cloud Postgres),
+     `EMBED_SIMULATOR` (default `true`; set `false` when using separate
+     simulator container), `PORT` (default 8080), `LOCATION_RATE_LIMIT`
+     (default 30), `LOCATION_RATE_BURST` (default 60).
    - Simulator: `API_URL` (default http://backend:8080), `INTERVAL_MS` (default 2000),
      `STEP_METERS` (default 35).
    - Frontend (build-time, optional): `VITE_API_URL`, `VITE_WS_URL`.
+
+5. Cloud Deployment Architecture (Supabase + Render + Vercel):
+   - Database: Supabase PostgreSQL + PostGIS (connected via IPv4 **Session
+     Pooler** `aws-0-ap-southeast-1.pooler.supabase.com:5432` with `DB_SSLMODE=require`).
+   - Backend: Render Docker Web Service (`backend/Dockerfile`, `EMBED_SIMULATOR=true`).
+     Note: Render Free tier spins down after 15 minutes of inactivity (~30-50s
+     wake-up) and briefly drops WebSockets during auto-redeploys.
+   - Frontend: Vercel (Root Directory: `frontend`, `VITE_API_URL` and
+     `VITE_WS_URL` set as `Config` variables).
 
 ================================================================================
 4. LEVEL 4: ADVANCED ENGINEERING DEEP DIVE
