@@ -39,8 +39,8 @@ docker-compose up --build -d
 
 **Access:**
 
-- **Frontend**: http://localhost:3000
-- **Backend API**: http://localhost:8080
+- **Frontend**: http://localhost:3002
+- **Backend API**: http://localhost:8082
 - **PostgreSQL**: localhost:5432 (user: `postgres`, password: `postgres`, db: `geofence_db`)
 
 ## Local Development
