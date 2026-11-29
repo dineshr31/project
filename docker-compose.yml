@@ -25,6 +25,7 @@ services:
       DB_USER: postgres
       DB_PASSWORD: postgres
       DB_NAME: geofence_db
+      EMBED_SIMULATOR: "false"
     depends_on:
       postgis:
         condition: service_healthy
