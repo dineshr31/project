@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-var simulationEnabled atomic.Bool
+var (
+	simulationEnabled atomic.Bool
+	simResetRequested atomic.Bool
+)
 
 // GetSimulationStatus handles GET /simulation
 func GetSimulationStatus(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +40,10 @@ func SetSimulationStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	simulationEnabled.Store(*body.Enabled)
+	wasEnabled := simulationEnabled.Swap(*body.Enabled)
+	if *body.Enabled && !wasEnabled {
+		simResetRequested.Store(true)
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"enabled": simulationEnabled.Load(),
 		"time_ns": strconv.FormatInt(time.Since(start).Nanoseconds(), 10),
@@ -175,8 +181,9 @@ func simBuildWaypoints(vehicleIndex int, targets []simGeofence) []simPoint {
 	for k := 0; k < n; k++ {
 		gf := targets[(vehicleIndex+k)%n]
 		center, spanLat, spanLng := simGeofenceBounds(gf)
-		outsideA := simPoint{Lat: center.Lat + dy*spanLat*1.15, Lng: center.Lng + dx*spanLng*1.15}
-		outsideB := simPoint{Lat: center.Lat - dy*spanLat*1.15, Lng: center.Lng - dx*spanLng*1.15}
+		// Place outsideA just outside the polygon boundary (~0.68 * span) so entry happens within 2-4s
+		outsideA := simPoint{Lat: center.Lat + dy*spanLat*0.68, Lng: center.Lng + dx*spanLng*0.68}
+		outsideB := simPoint{Lat: center.Lat - dy*spanLat*0.75, Lng: center.Lng - dx*spanLng*0.75}
 		waypoints = append(waypoints, outsideA, center, outsideB)
 	}
 	waypoints = append(waypoints, waypoints[0])
@@ -287,13 +294,17 @@ func StartEmbeddedSimulator(port string) {
 				if err != nil {
 					pts = waypoints
 				}
-				path := simResamplePath(pts, 35)
-				mu.Lock()
-				startIdx := 0
-				if len(path) > 0 {
-					startIdx = (i * 7) % len(path)
+				// Adaptive step: ensure the first leg (outsideA -> center) is crossed within ~2 ticks (4s)
+				step := 75.0
+				if len(waypoints) >= 2 {
+					firstLeg := simHaversineMeters(waypoints[0], waypoints[1])
+					if needed := firstLeg / 2.0; needed > step {
+						step = needed
+					}
 				}
-				tracks[v.ID] = &simTrack{Path: path, Index: startIdx, RouteKey: sig}
+				path := simResamplePath(pts, step)
+				mu.Lock()
+				tracks[v.ID] = &simTrack{Path: path, Index: 0, RouteKey: sig}
 			}
 		}
 		lastSync = time.Now()
@@ -307,6 +318,14 @@ func StartEmbeddedSimulator(port string) {
 	for range ticker.C {
 		if !simulationEnabled.Load() {
 			continue
+		}
+		if simResetRequested.Swap(false) {
+			syncState()
+			mu.Lock()
+			for _, tr := range tracks {
+				tr.Index = 0
+			}
+			mu.Unlock()
 		}
 		mu.RLock()
 		needSync := time.Since(lastSync) > 10*time.Second || len(vehicles) == 0

@@ -196,12 +196,12 @@ func buildWaypoints(vehicleIndex int, targetGeofences []Geofence) []Point {
 		center, spanLat, spanLng := geofenceBounds(gf)
 
 		outsideA := Point{
-			Lat: center.Lat + dy*spanLat*1.15,
-			Lng: center.Lng + dx*spanLng*1.15,
+			Lat: center.Lat + dy*spanLat*0.68,
+			Lng: center.Lng + dx*spanLng*0.68,
 		}
 		outsideB := Point{
-			Lat: center.Lat - dy*spanLat*1.15,
-			Lng: center.Lng - dx*spanLng*1.15,
+			Lat: center.Lat - dy*spanLat*0.75,
+			Lng: center.Lng - dx*spanLng*0.75,
 		}
 		waypoints = append(waypoints, outsideA, center, outsideB)
 	}
@@ -253,9 +253,15 @@ func buildVehiclePath(client *http.Client, vehicleIndex int, targets []Geofence,
 	roadPts, err := fetchOSRMRoute(client, waypoints)
 	if err != nil {
 		log.Printf("OSRM fallback to direct waypoints for vehicle #%d: %v", vehicleIndex+1, err)
-		return resamplePath(waypoints, stepMeters)
+		roadPts = waypoints
 	}
-	return resamplePath(roadPts, stepMeters)
+	step := stepMeters
+	if len(waypoints) >= 2 {
+		if needed := haversineMeters(waypoints[0], waypoints[1]) / 2.0; needed > step {
+			step = needed
+		}
+	}
+	return resamplePath(roadPts, step)
 }
 
 func fetchJSON(client *http.Client, url string, target interface{}) error {
@@ -344,13 +350,9 @@ func main() {
 				targets := targetGeofencesForVehicle(v.ID, gResp.Geofences, aResp.Alerts)
 				path := buildVehiclePath(osrmClient, i, targets, stepMeters)
 				mu.Lock()
-				startIdx := 0
-				if len(path) > 0 {
-					startIdx = (i * 7) % len(path)
-				}
 				tracks[v.ID] = &VehicleTrack{
 					Path:     path,
-					Index:    startIdx,
+					Index:    0,
 					RouteKey: sig,
 				}
 				log.Printf("Built road route for %s across %d alerted zone(s) (%d points)", v.VehicleNumber, len(targets), len(path))
@@ -381,10 +383,21 @@ func main() {
 	ticker := time.NewTicker(time.Duration(intervalMs) * time.Millisecond)
 	defer ticker.Stop()
 
+	wasSimEnabled := false
 	for range ticker.C {
 		var simStatus SimulationStatusResponse
 		if err := fetchJSON(apiClient, apiURL+"/simulation", &simStatus); err != nil || !simStatus.Enabled {
+			wasSimEnabled = false
 			continue
+		}
+		if !wasSimEnabled {
+			wasSimEnabled = true
+			syncState()
+			mu.Lock()
+			for _, tr := range tracks {
+				tr.Index = 0
+			}
+			mu.Unlock()
 		}
 
 		mu.RLock()
