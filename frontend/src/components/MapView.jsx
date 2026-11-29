@@ -34,6 +34,7 @@ import {
   BellPlus,
   X,
   Clock,
+  Search,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { updateVehicleLocation, configureAlert, deleteGeofence } from '../api';
@@ -199,6 +200,10 @@ export default function MapView({
   const [editingGeofence, setEditingGeofence] = useState(null);
   const [deletingGeofence, setDeletingGeofence] = useState(false);
   const [creatingQuickAlert, setCreatingQuickAlert] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchingArea, setSearchingArea] = useState(false);
+  const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const hasAutoFittedRef = useRef(false);
 
   const [categoryFilters, setCategoryFilters] = useState({
@@ -329,6 +334,54 @@ export default function MapView({
     onSelectVehicle('');
     toast(`Click on the map to redraw "${gf.name}", then click Save`, { icon: '✏️' });
   };
+
+  const handleAreaSearch = async (e) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) return;
+
+    setSearchingArea(true);
+    setShowSearchDropdown(true);
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`
+      );
+      if (!resp.ok) throw new Error('Search service unavailable');
+      const data = await resp.json();
+      setSearchResults(Array.isArray(data) ? data : []);
+    } catch {
+      toast.error('Failed to search area');
+      setSearchResults([]);
+    } finally {
+      setSearchingArea(false);
+    }
+  };
+
+  const handleSelectPlace = (place) => {
+    setShowSearchDropdown(false);
+    if (place.boundingbox && place.boundingbox.length === 4) {
+      const [south, north, west, east] = place.boundingbox.map(Number);
+      setBoundsTarget({
+        bounds: [
+          [south, west],
+          [north, east],
+        ],
+        ts: Date.now(),
+      });
+    } else {
+      setFocusTarget({
+        lat: parseFloat(place.lat),
+        lng: parseFloat(place.lon),
+        ts: Date.now(),
+      });
+    }
+  };
+
+  const matchingZones = searchQuery.trim()
+    ? geofences.filter((g) =>
+        g.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+      )
+    : [];
 
   const filteredGeofences = geofences.filter((g) => categoryFilters[g.category]);
 
@@ -804,6 +857,89 @@ export default function MapView({
             <ChevronRight className="w-4 h-4 text-indigo-600" />
             Controls
           </button>
+        )}
+      </div>
+
+      {/* Top-Center Area & Zone Search Bar */}
+      <div className="hidden md:block absolute top-3 left-1/2 -translate-x-1/2 z-[400] w-80 lg:w-96">
+        <form
+          onSubmit={handleAreaSearch}
+          className="flex items-center bg-white/95 backdrop-blur-md border border-gray-200 shadow-lg rounded-full px-3 py-1.5 gap-2"
+        >
+          <Search className="w-4 h-4 text-gray-400 shrink-0" />
+          <input
+            type="text"
+            value={searchQuery}
+            onFocus={() => {
+              if (searchQuery.trim()) setShowSearchDropdown(true);
+            }}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              if (e.target.value.trim()) {
+                setShowSearchDropdown(true);
+              } else {
+                setShowSearchDropdown(false);
+                setSearchResults([]);
+              }
+            }}
+            placeholder="Search area, address, or saved zone..."
+            className="flex-1 bg-transparent text-xs text-gray-800 placeholder-gray-400 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSearchResults([]);
+                setShowSearchDropdown(false);
+              }}
+              className="text-gray-400 hover:text-gray-600"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={searchingArea}
+            className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {searchingArea ? '...' : 'Go'}
+          </button>
+        </form>
+
+        {showSearchDropdown && (matchingZones.length > 0 || searchResults.length > 0) && (
+          <div className="mt-1.5 bg-white/95 backdrop-blur-md border border-gray-200 shadow-xl rounded-2xl overflow-hidden max-h-64 overflow-y-auto divide-y divide-gray-100">
+            {matchingZones.map((gf) => (
+              <button
+                key={`zone-${gf.id}`}
+                type="button"
+                onClick={() => {
+                  setShowSearchDropdown(false);
+                  setInspectedGeofence(gf);
+                  if (gf.coordinates?.length > 0) {
+                    setBoundsTarget({ bounds: gf.coordinates, ts: Date.now() });
+                  }
+                }}
+                className="w-full px-3.5 py-2 text-left hover:bg-indigo-50 flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="font-semibold text-gray-900 truncate">{gf.name}</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-700 shrink-0">
+                  Saved Zone
+                </span>
+              </button>
+            ))}
+            {searchResults.map((place) => (
+              <button
+                key={place.place_id}
+                type="button"
+                onClick={() => handleSelectPlace(place)}
+                className="w-full px-3.5 py-2 text-left hover:bg-gray-50 flex items-start gap-2 text-xs"
+              >
+                <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                <span className="text-gray-700 line-clamp-2">{place.display_name}</span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
 

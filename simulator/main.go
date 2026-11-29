@@ -184,29 +184,30 @@ func buildWaypoints(vehicleIndex int, targetGeofences []Geofence) []Point {
 		}
 	}
 
-	gf := targetGeofences[vehicleIndex%len(targetGeofences)]
-	center, spanLat, spanLng := geofenceBounds(gf)
-
 	angle := float64(vehicleIndex) * (math.Pi / 3.0)
 	dx := math.Cos(angle)
 	dy := math.Sin(angle)
 
-	outsideA := Point{
-		Lat: center.Lat + dy*spanLat*1.15,
-		Lng: center.Lng + dx*spanLng*1.15,
-	}
-	outsideB := Point{
-		Lat: center.Lat - dy*spanLat*1.15,
-		Lng: center.Lng - dx*spanLng*1.15,
-	}
+	// Visit EVERY alerted geofence in a rotated order so each vehicle enters and exits all of them
+	n := len(targetGeofences)
+	waypoints := make([]Point, 0, n*3+1)
+	for k := 0; k < n; k++ {
+		gf := targetGeofences[(vehicleIndex+k)%n]
+		center, spanLat, spanLng := geofenceBounds(gf)
 
-	if len(targetGeofences) > 1 {
-		gf2 := targetGeofences[(vehicleIndex+1)%len(targetGeofences)]
-		center2, _, _ := geofenceBounds(gf2)
-		return []Point{outsideA, center, outsideB, center2, outsideA}
+		outsideA := Point{
+			Lat: center.Lat + dy*spanLat*1.15,
+			Lng: center.Lng + dx*spanLng*1.15,
+		}
+		outsideB := Point{
+			Lat: center.Lat - dy*spanLat*1.15,
+			Lng: center.Lng - dx*spanLng*1.15,
+		}
+		waypoints = append(waypoints, outsideA, center, outsideB)
 	}
-
-	return []Point{outsideA, center, outsideB, outsideA}
+	// Close the loop back to the starting outside point
+	waypoints = append(waypoints, waypoints[0])
+	return waypoints
 }
 
 func fetchOSRMRoute(client *http.Client, waypoints []Point) ([]Point, error) {
